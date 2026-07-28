@@ -90,13 +90,13 @@ nslookup yourdomain.xyz
 
 > 🔐 Do this **before** touching anything on the new VPS.
 
-**Step 4a — Export validator private key:**
+**Step 4a  Export validator private key:**
 ```bash
 cat /etc/redbelly/.privatekey
 # Copy and save this LOCALLY and SECURELY
 ```
 
-**Step 4b — Save service config (optional but recommended):**
+**Step 4b  Save service config (optional but recommended):**
 ```bash
 cat /etc/systemd/system/redbelly.service
 ```
@@ -315,7 +315,7 @@ If behind < 100 and status is running → **safe to delete old VPS ✅**
 | UDP port error during install | `ufw allow 6540/udp && ufw reload`, re-run installer |
 | `curl` to localhost returns empty | Add `--http` flags to service file (Step 8) |
 | Domain not resolving to new IP | Check Cloudflare DNS, wait propagation, verify with `nslookup` |
-| Node stuck at same block | Check peers: `journalctl -u redbelly -f` — restart if needed |
+| Node stuck at same block | Check peers: `journalctl -u redbelly -f`  restart if needed |
 | SSL cert fails | Ensure port 80 is open and domain resolves correctly before running installer |
 
 ---
@@ -343,7 +343,7 @@ journalctl -u redbelly -n 100 --no-pager
 tail -n 100 /var/log/redbelly/rbn_logs/rbbc_logs_error.log
 ```
 
-**Fix — Remove corrupted DB and resync from scratch:**
+**Fix  Remove corrupted DB and resync from scratch:**
 ```bash
 systemctl stop redbelly
 pkill -9 rbbc
@@ -391,3 +391,140 @@ Committed block from block downloader
 ---
 
 *Community-tested migration guide based on real validator migration experience.*
+
+
+
+# 🔴 Redbelly Node: Version Upgrade (v1.3.16) & Certificate Renewal
+<img width="763" height="67" alt="image" src="https://github.com/user-attachments/assets/24af3032-a7bc-4adb-8ca9-6c4b17f5f994" />
+
+A quick reference for two routine maintenance tasks on an already-running Redbelly validator: upgrading the binary to a new release, and renewing your Let's Encrypt SSL certificate.
+
+> Reference: [Redbelly Support Portal  Article 1960869898](https://redbelly.atlassian.net/servicedesk/customer/portal/13/article/1960869898)
+
+---
+
+## 📋 Table of Contents
+
+1. [Renewing the SSL Certificate](#1-renewing-the-ssl-certificate)
+2. [Upgrading to v1.3.16](#2-upgrading-to-v1316)
+3. [Verifying Both](#3-verifying-both)
+
+---
+
+## 1. Renewing the SSL Certificate
+
+Check your current cert status first:
+
+```bash
+certbot certificates
+```
+
+Look at the `Expiry Date` line. If it's within ~15 days, or you just want to renew early:
+
+```bash
+certbot renew --force-renewal
+```
+
+> **Common failure:**
+> ```
+> Failed to renew certificate ... Could not bind TCP port 80 because it is already in use by another process on this system.
+> ```
+> Certbot needs port 80 free to complete the HTTP-01 challenge. If you're running Caddy, Nginx, or any other web server on the same VPS for other services, it'll be holding that port.
+
+**Fix  find and stop what's on port 80, renew, then restart it:**
+
+```bash
+# Find what's using port 80
+ss -tulnp | grep :80
+
+# Example if Caddy is the one holding it:
+systemctl stop caddy
+certbot renew --force-renewal
+systemctl start caddy
+```
+
+**Confirm the new expiry:**
+```bash
+certbot certificates
+# Expiry Date should now be ~89 days out
+```
+
+You don't need to restart the Redbelly service just for a cert renewal  it isn't required unless you're restarting for the upgrade below anyway.
+
+---
+
+## 2. Upgrading to v1.3.16
+
+Upgrading does **not** require re-entering your NodeId, private key, domain, or any install-time answers. The installer detects the existing installation and does a binary-only swap, preserving your current service file exactly as-is.
+
+**Step 1  Get the installer onto the VPS**
+
+Either download directly:
+```bash
+wget -O rbn-installer-mainnet-v1.3.16.run \
+  https://github.com/redbelly/rbn/releases/download/v1.3.16/rbn-installer-mainnet-v1.3.16.run
+```
+
+Or transfer the `.run` file via SFTP (Termius, FileZilla, WinSCP) into `/root/` on the VPS if you already have it downloaded locally.
+
+**Step 2  Make it executable and stop the running node**
+```bash
+chmod +x ~/rbn-installer-mainnet-v1.3.16.run
+systemctl stop redbelly
+```
+
+**Step 3  Run the installer**
+```bash
+~/rbn-installer-mainnet-v1.3.16.run
+```
+
+You'll see exactly one question:
+```
+Database detected, do you want to clear the locally stored data and re-download the chain (default: n)?
+```
+
+Answer **`n`**  your data is already synced. Answering `y` here means wiping everything and resyncing from block 0 for no reason.
+
+The installer then runs automatically with no further prompts:
+```
+Preparing the binary upgrade
+Stopping Redbelly Process
+Extracting Redbelly binary
+Setting up permissions to rbnuser
+Applying systemctl service patch
+Starting Redbelly Process
+```
+
+Your NodeId, private key path, domain, TLS cert paths, and all ports are carried over untouched from the existing `/etc/systemd/system/redbelly.service`.
+
+---
+
+## 3. Verifying Both
+
+Two commands, run together, confirm everything landed correctly:
+
+```bash
+/opt/redbelly/rbbc --version
+certbot certificates
+```
+
+Expected output:
+- `rbbc --version` → shows `sevm version 1.3.16 <commit-hash>`
+- `certbot certificates` → shows an `Expiry Date` roughly 89 days out
+
+Then confirm the node is actually running and picked up sync where it left off (no gap, no resync from zero):
+
+```bash
+systemctl status redbelly --no-pager
+tail -n 20 /var/log/redbelly/rbn_logs/rbbc_logs.log
+```
+
+You're looking for:
+- `active (running)` with a stable uptime (not restarting every few seconds)
+- Log lines like `"Skipping download request..."` with `current local block` matching close to the network's latest block  meaning it resumed instantly rather than resyncing
+
+If both checks pass, the upgrade and renewal are complete  nothing else to do.
+
+---
+
+*Quick-reference guide for routine Redbelly validator maintenance.*
